@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NetPulse</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root{--paper:#f1f4ef;--ink:#16252b;--mute:#5d6f75;--rule:#cfd9d4;--panel:#fbfcfa;--sig:#0b6e99;--amb:#c77700;--ok:#1d7a4d;--bad:#b3261e}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--paper) linear-gradient(rgba(22,37,43,.05) 1px,transparent 1px) 0 0/32px 32px,linear-gradient(90deg,rgba(22,37,43,.05) 1px,transparent 1px) 0 0/32px 32px;background-attachment:fixed;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1100px;margin:0 auto;padding:24px 16px 48px}
+header{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center}
+.brand{font-weight:700;font-size:20px;letter-spacing:-.01em}
+.controls{display:flex;gap:8px}
+select{font:inherit;padding:6px 10px;border:1px solid var(--rule);background:var(--panel);color:var(--ink);border-radius:6px}
+select:focus-visible{outline:2px solid var(--sig);outline-offset:2px}
+.verdict{margin:40px 0 24px;padding-left:20px;border-left:6px solid var(--mute)}
+.verdict.ok{border-color:var(--ok)}.verdict.warning{border-color:var(--amb)}.verdict.critical{border-color:var(--bad)}
+h1{margin:0;font-size:clamp(30px,6vw,56px);line-height:1.05;letter-spacing:-.03em;max-width:18ch}
+.verdict p{margin:10px 0 0;max-width:62ch}
+.fix{color:var(--mute)}
+.more{margin:0 0 24px;padding:0;list-style:none;display:grid;gap:8px}
+.more li{background:var(--panel);border:1px solid var(--rule);border-radius:6px;padding:10px 14px}
+.more b{margin-right:8px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:16px}
+.panel{background:var(--panel);border:1px solid var(--rule);border-radius:6px;padding:14px 16px}
+h2{margin:0 0 2px;font-size:16px}
+.sub{margin:0 0 10px;color:var(--mute);font-size:14px}
+.chart{height:230px}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <span class="brand">NetPulse</span>
+  <div class="controls">
+    <select id="loc" aria-label="Location"><option value="">All locations</option></select>
+    <select id="hrs" aria-label="Time window">
+      <option value="1">Last hour</option><option value="6" selected>Last 6 hours</option>
+      <option value="24">Last 24 hours</option><option value="72">Last 3 days</option>
+    </select>
+  </div>
+</header>
+
+<section id="verdict" class="verdict">
+  <h1 id="vt">Checking your network</h1>
+  <p id="vm"></p><p id="vf" class="fix"></p><p id="spikes" class="fix"></p>
+</section>
+<ul id="more" class="more"></ul>
+
+<div class="grid">
+  <div class="panel"><h2>Latency</h2><p class="sub">Router vs internet, in ms. A gap that appears only on the internet line points past your router.</p><div class="chart"><canvas id="c-lat"></canvas></div></div>
+  <div class="panel"><h2>Packet loss</h2><p class="sub">Percent of pings that got no reply.</p><div class="chart"><canvas id="c-loss"></canvas></div></div>
+  <div class="panel"><h2>DNS lookup time</h2><p class="sub">Your default resolver vs 1.1.1.1, in ms.</p><div class="chart"><canvas id="c-dns"></canvas></div></div>
+  <div class="panel"><h2>DNS by hour of day</h2><p class="sub">Average lookup time per hour. Shows peak-hour patterns.</p><div class="chart"><canvas id="c-hour"></canvas></div></div>
+</div>
+</main>
+<script>
+const $ = s => document.querySelector(s), charts = {};
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
+const api = async (p, extra = '') => (await fetch(`/api/${p}?location=${encodeURIComponent($('#loc').value)}&hours=${$('#hrs').value}${extra}`)).json();
+
+function align(series) {
+  const ts = [...new Set(Object.values(series).flat().map(p => p[0]))].sort((a, b) => a - b);
+  const multiDay = ts.length && ts[ts.length - 1] - ts[0] > 864e5;
+  const fmt = t => new Date(t).toLocaleString([], multiDay ? {weekday: 'short', hour: '2-digit', minute: '2-digit'} : {hour: '2-digit', minute: '2-digit'});
+  const sets = Object.keys(series).sort().map(k => { const m = new Map(series[k]); return {label: k, data: ts.map(t => m.has(t) ? m.get(t) : null)}; });
+  return {labels: ts.map(fmt), sets};
+}
+
+function draw(id, type, labels, sets, unit) {
+  const cols = [css('--amb'), css('--sig'), css('--ok')];
+  const ds = sets.map((s, i) => ({label: s.label, data: s.data, borderColor: cols[i], backgroundColor: cols[i], borderWidth: 2, pointRadius: 0, tension: .25, spanGaps: true}));
+  if (charts[id]) { Object.assign(charts[id].data, {labels, datasets: ds}); return charts[id].update(); }
+  charts[id] = new Chart($('#' + id), {type, data: {labels, datasets: ds}, options: {
+    responsive: true, maintainAspectRatio: false, animation: false,
+    scales: {y: {beginAtZero: true, title: {display: true, text: unit}}, x: {ticks: {maxTicksLimit: 6, maxRotation: 0}}},
+    plugins: {legend: {position: 'bottom'}}}});
+}
+
+async function load() {
+  const [dg, an, lat, loss, dns, hr] = await Promise.all([
+    api('diagnosis'), api('anomalies'), api('series', '&metric=ping_rtt'),
+    api('series', '&metric=ping_loss'), api('series', '&metric=dns_ms'), api('hourly', '&metric=dns_ms')]);
+  const v = dg[0];
+  $('#verdict').className = 'verdict ' + v.severity;
+  $('#vt').textContent = v.title; $('#vm').textContent = v.msg; $('#vf').textContent = v.fix;
+  $('#spikes').textContent = an.length ? `${an.length} latency spike${an.length > 1 ? 's' : ''} detected in this window.` : '';
+  $('#more').replaceChildren(...dg.slice(1).map(f => { const li = el('li'); li.append(el('b', '', f.title), el('span', '', f.msg + ' '), el('span', 'fix', f.fix)); return li; }));
+  let a = align(lat); draw('c-lat', 'line', a.labels, a.sets, 'ms');
+  a = align(loss); draw('c-loss', 'line', a.labels, a.sets, '%');
+  a = align(dns); draw('c-dns', 'line', a.labels, a.sets, 'ms');
+  const hours = [...Array(24).keys()].map(h => String(h).padStart(2, '0'));
+  draw('c-hour', 'bar', hours, Object.keys(hr).sort().map(k => ({label: k, data: hours.map(h => hr[k][h] ?? null)})), 'ms');
+}
+
+(async () => {
+  for (const l of await (await fetch('/api/locations')).json()) { const o = el('option', '', l); o.value = l; $('#loc').append(o); }
+  $('#loc').onchange = $('#hrs').onchange = load;
+  load(); setInterval(load, 30000);
+})();
+</script>
+</body>
+</html>
